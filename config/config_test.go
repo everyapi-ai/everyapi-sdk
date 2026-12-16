@@ -327,3 +327,57 @@ func TestEnsureLogPath(t *testing.T) {
 		t.Errorf("second EnsureLogPath: %v", err)
 	}
 }
+
+func TestBetaEnvironment(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+
+	// Production state that must stay invisible to beta.
+	if err := Save(&Credentials{APIBase: DefaultAPIBase, AccessToken: "prod"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveSettings(&Settings{GatewayRegion: "cn"}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv(EnvironmentEnvVar, "beta")
+	dir, err := ConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(tmp, "everyapi-beta"); dir != want {
+		t.Errorf("ConfigDir = %q, want %q", dir, want)
+	}
+	if _, err := Load(); err != ErrNoCredentials {
+		t.Errorf("beta Load err = %v, want ErrNoCredentials (production credentials leaked)", err)
+	}
+	if got := ResolveAPIBase(""); got != BetaAPIBase {
+		t.Errorf("ResolveAPIBase(empty) = %q, want %q", got, BetaAPIBase)
+	}
+	for loginBase, want := range map[string]string{
+		DefaultAPIBase:             BetaAPIBase,
+		ChinaAPIBase:               BetaAPIBase,
+		BetaAPIBase:                BetaAPIBase,
+		"":                         BetaAPIBase,
+		"https://selfhost.example": "https://selfhost.example",
+	} {
+		if got := ResolveAPIBaseForBase(loginBase); got != want {
+			t.Errorf("ResolveAPIBaseForBase(%q) = %q, want %q", loginBase, got, want)
+		}
+	}
+	if got := ResolveAPIBase("http://localhost:8787"); got != "http://localhost:8787" {
+		t.Errorf("explicit override = %q", got)
+	}
+}
+
+// A beta login made with an explicit --api-base before the beta command existed keeps working from plain `everyapi`.
+func TestProductionKeepsExplicitBetaLogin(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv(EnvironmentEnvVar, "")
+	if got := ResolveAPIBaseForBase(BetaAPIBase); got != BetaAPIBase {
+		t.Errorf("ResolveAPIBaseForBase(beta) = %q, want %q", got, BetaAPIBase)
+	}
+	if got := AppDirName(); got != "everyapi" {
+		t.Errorf("AppDirName = %q", got)
+	}
+}

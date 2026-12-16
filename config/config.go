@@ -18,7 +18,28 @@ const DefaultAPIBase = "https://api.everyapi.ai"
 
 const ChinaAPIBase = "https://api-cn.everyapi.ai"
 
-// ResolveAPIBase picks the gateway base URL for a command: an explicit override (e.g. a --base flag) wins, else a custom/self-hosted gateway from credentials.json, else settings.gateway_region, else the logged-in official gateway from credentials.json, else the public default. The trailing slash is trimmed so callers can append "/api/..." without producing "//".
+// BetaAPIBase is the beta environment: the develop branch running against its own copy of the data, so accounts, keys and balances there are separate from production.
+const BetaAPIBase = "https://beta-api.everyapi.ai"
+
+// EnvironmentEnvVar carries the beta selection to every process a beta invocation starts. The CLI sets it when it is invoked as `bea` / `beta-everyapi`; it has to live in the environment rather than in argv[0] because re-executions (tmux wrapper, detached proxy) go through os.Executable(), which resolves the alias symlink back to `everyapi` on Linux, and because launched tools reach the CLI through EVERYAPI_CLI_PATH or their own MCP/hook configs. It only ever selects between EveryAPI's own production and beta deployments; an arbitrary base still requires an explicit --api-base.
+const EnvironmentEnvVar = "EVERYAPI_ENVIRONMENT"
+
+const EnvironmentBeta = "beta"
+
+// IsBeta reports whether this process targets the beta environment.
+func IsBeta() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv(EnvironmentEnvVar)), EnvironmentBeta)
+}
+
+// AppDirName is the per-user state directory name: "everyapi", or "everyapi-beta" in the beta environment so beta credentials, settings and accounts never mix with production ones.
+func AppDirName() string {
+	if IsBeta() {
+		return "everyapi-beta"
+	}
+	return "everyapi"
+}
+
+// ResolveAPIBase picks the gateway base URL for a command: an explicit override (e.g. a --base flag) wins, else a custom/self-hosted gateway from credentials.json, else the beta gateway in the beta environment, else settings.gateway_region, else the logged-in official gateway from credentials.json, else the public default. The trailing slash is trimmed so callers can append "/api/..." without producing "//".
 func ResolveAPIBase(override string) string {
 	if base := strings.TrimRight(strings.TrimSpace(override), "/"); base != "" {
 		return base
@@ -40,6 +61,10 @@ func ResolveAPIBaseForBase(loginBase string) string {
 		if !isOfficialAPIBase(credsBase) {
 			return credsBase
 		}
+	}
+	// Beta has a single gateway, so gateway_region does not apply there.
+	if IsBeta() {
+		return BetaAPIBase
 	}
 	if s, err := LoadSettings(); err == nil && strings.TrimSpace(s.GatewayRegion) != "" {
 		return APIBaseForGatewayRegion(s.GatewayRegion)
@@ -130,16 +155,16 @@ func (c *Credentials) IsAdmin() bool {
 // ErrNoCredentials is returned by Load when the file is missing. The `everyapi login` flow should produce a friendly "please log in" message on this; other errors (corrupt JSON, perms) bubble up as-is so the user sees the real problem.
 var ErrNoCredentials = errors.New("not logged in")
 
-// ConfigDir returns ~/.config/everyapi (XDG_CONFIG_HOME respected on Linux; ~/.config is the de facto cross-platform location for CLI state — we deliberately don't use AppData/Library on Win/Mac to keep the path predictable across platforms for support).
+// ConfigDir returns ~/.config/everyapi, or ~/.config/everyapi-beta in the beta environment (XDG_CONFIG_HOME respected on Linux; ~/.config is the de facto cross-platform location for CLI state — we deliberately don't use AppData/Library on Win/Mac to keep the path predictable across platforms for support).
 func ConfigDir() (string, error) {
 	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
-		return filepath.Join(x, "everyapi"), nil
+		return filepath.Join(x, AppDirName()), nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("resolve home dir: %w", err)
 	}
-	return filepath.Join(home, ".config", "everyapi"), nil
+	return filepath.Join(home, ".config", AppDirName()), nil
 }
 
 // EnsureLogPath resolves the config dir, creates it (0o700) if missing, and returns the full path to a log file named `name` inside it. It centralizes the "resolve dir → mkdir → join filename" boilerplate that each on-disk log (sanitizer.log, use.log, the detached-proxy log) otherwise repeats; callers still open the file themselves since they differ in mode (append vs read-write) and lifetime (log.Logger, inherited fd, locked single write).

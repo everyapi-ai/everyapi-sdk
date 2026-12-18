@@ -180,6 +180,101 @@ func TestDeviceAuthStart_HappyPath(t *testing.T) {
 	}
 }
 
+// TestDeviceAuthStartForClient_SendsExactBody pins the wire contract an opted-in client sends: scope "full", the client name and the device name, and nothing else.
+func TestDeviceAuthStartForClient_SendsExactBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/cli/device-auth-start" || r.Method != http.MethodPost {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		if got, want := string(raw), `{"scope":"full","client":"cli","device_name":"devbox"}`; got != want {
+			t.Errorf("body = %s, want %s", got, want)
+		}
+		if r.Header.Get("Authorization") != "" {
+			t.Errorf("start must be unauthenticated, got Authorization %q", r.Header.Get("Authorization"))
+		}
+		w.Write([]byte(`{"success":true,"data":{"device_code":"dev-abc","user_code":"USER-CODE","verification_uri":"https://app.everyapi.ai/cli/auth","expires_in":600,"interval":5}}`))
+	}))
+	defer srv.Close()
+
+	res, err := New(srv.URL, "").DeviceAuthStartForClient(context.Background(), DeviceClient{Name: "cli", DeviceName: "devbox"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.DeviceCode != "dev-abc" || res.UserCode != "USER-CODE" || res.Interval != 5 || res.ExpiresIn != 600 {
+		t.Errorf("unexpected result %+v", res)
+	}
+}
+
+// TestDeviceAuthStartForClient_RejectionIsTyped pins that a gateway refusing the client with its `cli.invalid_scope` message, in any locale, surfaces as *ErrDeviceAuthStartRejected so callers can fall back to the legacy start.
+func TestDeviceAuthStartForClient_RejectionIsTyped(t *testing.T) {
+	for _, msg := range []string{"Invalid token scope", "无效的令牌作用域", "無効なトークンスコープ"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, `{"success":false,"message":"`+msg+`"}`)
+		}))
+		_, err := New(srv.URL, "").DeviceAuthStartForClient(context.Background(), DeviceClient{Name: "cli"})
+		srv.Close()
+		var rejected *ErrDeviceAuthStartRejected
+		if !errors.As(err, &rejected) || rejected.Message != msg {
+			t.Fatalf("%q: expected ErrDeviceAuthStartRejected, got %v", msg, err)
+		}
+	}
+}
+
+// TestDeviceAuthStartForClient_OtherFailureIsNotARejection pins that a success:false envelope other than the scope refusal (a state-store or mint failure on a gateway that does support the client) is a plain error, so the caller does not silently downgrade the login to the shared AccessToken.
+func TestDeviceAuthStartForClient_OtherFailureIsNotARejection(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"success":false,"message":"Internal store error"}`)
+	}))
+	defer srv.Close()
+
+	_, err := New(srv.URL, "").DeviceAuthStartForClient(context.Background(), DeviceClient{Name: "cli"})
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	var rejected *ErrDeviceAuthStartRejected
+	if errors.As(err, &rejected) {
+		t.Fatalf("a non-scope failure must not look like a client rejection: %v", err)
+	}
+}
+
+// TestDeviceAuthStartForClient_OldGatewayReturnsAPIError pins that a gateway without the endpoint stays an *APIError (404), not a rejection, so the caller's OAuth2 fallback still triggers.
+func TestDeviceAuthStartForClient_OldGatewayReturnsAPIError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	_, err := New(srv.URL, "").DeviceAuthStartForClient(context.Background(), DeviceClient{Name: "cli"})
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 APIError, got %v", err)
+	}
+	var rejected *ErrDeviceAuthStartRejected
+	if errors.As(err, &rejected) {
+		t.Fatalf("a 404 must not look like a client rejection: %v", err)
+	}
+}
+
+// TestDeviceAuthStart_LegacySendsEmptyBody pins that the legacy start stays byte-identical: no body and no Content-Type, so the gateway keeps the AccessToken path.
+func TestDeviceAuthStart_LegacySendsEmptyBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if len(raw) != 0 {
+			t.Errorf("legacy start must send no body, got %q", raw)
+		}
+		if ct := r.Header.Get("Content-Type"); ct != "" {
+			t.Errorf("legacy start must send no Content-Type, got %q", ct)
+		}
+		w.Write([]byte(`{"success":true,"data":{"device_code":"dev-abc","user_code":"USER-CODE","verification_uri":"u","expires_in":600,"interval":5}}`))
+	}))
+	defer srv.Close()
+
+	if _, err := New(srv.URL, "").DeviceAuthStart(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestClient_RetriesChinaGatewayOnDNSNotFound(t *testing.T) {
 	var hosts []string
 	c := New(config.ChinaAPIBase, "")

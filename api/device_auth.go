@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -28,6 +29,60 @@ func (c *Client) DeviceAuthStart(ctx context.Context) (*DeviceAuthStartResp, err
 		return nil, err
 	}
 	if !env.Success {
+		return nil, fmt.Errorf("device-auth-start: %s", env.Message)
+	}
+	return &env.Data, nil
+}
+
+// DeviceClient identifies a first-party client that asks the gateway for a revocable, full-scope per-device token (an `eadt_` bearer) instead of the account's shared AccessToken. Name is the gateway's client identifier (for example "cli"); DeviceName is a human-readable machine name the gateway sanitizes and folds into the token's label in the dashboard's device list.
+type DeviceClient struct {
+	Name       string
+	DeviceName string
+}
+
+// ErrDeviceAuthStartRejected is returned by DeviceAuthStartForClient only when the gateway refuses the requested client or scope, which is how a gateway that predates the client answers. Callers can fall back to DeviceAuthStart, which every gateway accepts. Any other `success:false` envelope (a state-store or token-mint failure, for example) is returned as a plain error instead, so a transient failure on a gateway that does support the client never silently downgrades the login to the shared AccessToken. Message carries the gateway's localized wording.
+type ErrDeviceAuthStartRejected struct{ Message string }
+
+func (e *ErrDeviceAuthStartRejected) Error() string { return "device-auth-start: " + e.Message }
+
+// invalidScopeMessages is every translation of the gateway's `cli.invalid_scope` message (backend/internal/i18n/locales/*.yaml). The envelope carries no machine-readable code, and a gateway that predates a client can only say so with this message, so the translated text is the signal. The set is closed: gateways that know the client never send it for a well-formed request.
+var invalidScopeMessages = map[string]struct{}{
+	"Invalid token scope":              {},
+	"无效的令牌作用域":                         {},
+	"無效的權杖作用域":                         {},
+	"無効なトークンスコープ":                      {},
+	"유효하지 않은 토큰 범위":                    {},
+	"Ámbito de token no válido":        {},
+	"Portée de jeton invalide":         {},
+	"Ungültiger Token-Geltungsbereich": {},
+}
+
+func isInvalidScopeMessage(msg string) bool {
+	_, ok := invalidScopeMessages[strings.TrimSpace(msg)]
+	return ok
+}
+
+type deviceAuthStartForClientWire struct {
+	Scope      string `json:"scope"`
+	Client     string `json:"client"`
+	DeviceName string `json:"device_name,omitempty"`
+}
+
+// DeviceAuthStartForClient starts a device-auth flow that, once approved, yields a revocable full-scope device token for the given client rather than the shared AccessToken. A gateway that predates per-client tokens either ignores the extra fields (and the poll then returns the AccessToken, exactly as DeviceAuthStart would) or refuses the client with *ErrDeviceAuthStartRejected; a gateway without the device-auth endpoint answers 404, surfaced as an *APIError.
+func (c *Client) DeviceAuthStartForClient(ctx context.Context, client DeviceClient) (*DeviceAuthStartResp, error) {
+	var env struct {
+		Success bool                `json:"success"`
+		Message string              `json:"message"`
+		Data    DeviceAuthStartResp `json:"data"`
+	}
+	body := deviceAuthStartForClientWire{Scope: "full", Client: client.Name, DeviceName: client.DeviceName}
+	if err := c.do(ctx, "POST", "/api/cli/device-auth-start", body, &env); err != nil {
+		return nil, err
+	}
+	if !env.Success {
+		if isInvalidScopeMessage(env.Message) {
+			return nil, &ErrDeviceAuthStartRejected{Message: env.Message}
+		}
 		return nil, fmt.Errorf("device-auth-start: %s", env.Message)
 	}
 	return &env.Data, nil
@@ -165,12 +220,27 @@ func (e *ErrCLIAuthCodeInvalid) Error() string { return e.Message }
 
 // RedeemCLIAuthCode exchanges a one-time code generated on the dashboard for the account's management credential. The result has the same shape as an authorized DeviceAuthPoll, so callers persist it the same way. A gateway that predates the endpoint answers 404, surfaced as an *APIError.
 func (c *Client) RedeemCLIAuthCode(ctx context.Context, code string) (*DeviceAuthPollResult, error) {
+	return c.redeemCLIAuthCode(ctx, map[string]string{"code": code})
+}
+
+type cliAuthCodeRedeemForClientWire struct {
+	Code       string `json:"code"`
+	Client     string `json:"client"`
+	DeviceName string `json:"device_name,omitempty"`
+}
+
+// RedeemCLIAuthCodeForClient exchanges a one-time dashboard code for a revocable full-scope device token for the given client instead of the shared AccessToken. A gateway that predates per-client tokens ignores the extra fields and returns the AccessToken, exactly as RedeemCLIAuthCode would; errors are reported the same way as RedeemCLIAuthCode's.
+func (c *Client) RedeemCLIAuthCodeForClient(ctx context.Context, code string, client DeviceClient) (*DeviceAuthPollResult, error) {
+	return c.redeemCLIAuthCode(ctx, cliAuthCodeRedeemForClientWire{Code: code, Client: client.Name, DeviceName: client.DeviceName})
+}
+
+func (c *Client) redeemCLIAuthCode(ctx context.Context, body any) (*DeviceAuthPollResult, error) {
 	var env struct {
 		Success bool               `json:"success"`
 		Message string             `json:"message"`
 		Data    deviceAuthPollWire `json:"data"`
 	}
-	if err := c.do(ctx, "POST", "/api/cli/auth-code-redeem", map[string]string{"code": code}, &env); err != nil {
+	if err := c.do(ctx, "POST", "/api/cli/auth-code-redeem", body, &env); err != nil {
 		return nil, err
 	}
 	if !env.Success {
@@ -185,4 +255,19 @@ func (c *Client) RedeemCLIAuthCode(ctx context.Context, code string) (*DeviceAut
 		UserID:      env.Data.UserID,
 		Username:    env.Data.Username,
 	}, nil
+}
+
+// RevokePresentedDeviceToken revokes the device token the client was constructed with (possession-based, RFC 7009 style) via POST /api/device-token/revoke. The gateway answers success for unknown, already-revoked and non-device bearers alike, so a retry after a lost response is safe; only a device (`eadt_`) bearer is ever revoked. Callers signing out should treat any error as best-effort.
+func (c *Client) RevokePresentedDeviceToken(ctx context.Context) error {
+	var env struct {
+		Success bool   `json:"success"`
+		Message string `json:"message"`
+	}
+	if err := c.do(ctx, "POST", "/api/device-token/revoke", nil, &env); err != nil {
+		return err
+	}
+	if !env.Success {
+		return &EnvelopeError{Message: env.Message}
+	}
+	return nil
 }

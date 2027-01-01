@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -13,6 +14,27 @@ const (
 	TerminalModeNative = "native"
 	TerminalModeTmux   = "tmux"
 )
+
+// Speed tiers a user can pick for Codex, spelled the way Codex's own `service_tier` config key spells them. Codex sends "fast" upstream as "priority".
+//
+// CodexServiceTierDefault is the word for "leave it to Codex". It is never written to a Codex config.
+const (
+	CodexServiceTierDefault   = "default"
+	CodexServiceTierFast      = "fast"
+	CodexServiceTierUltrafast = "ultrafast"
+)
+
+// ParseCodexServiceTier resolves a user-supplied or hand-edited tier to one of the constants above, ignoring case and surrounding space; empty means default. ok is false for anything else.
+func ParseCodexServiceTier(value string) (tier string, ok bool) {
+	switch v := strings.ToLower(strings.TrimSpace(value)); v {
+	case "", CodexServiceTierDefault:
+		return CodexServiceTierDefault, true
+	case CodexServiceTierFast, CodexServiceTierUltrafast:
+		return v, true
+	default:
+		return "", false
+	}
+}
 
 // Settings is the on-disk user-preference payload, stored beside credentials.json (same ConfigDir). Independent file because preferences should survive `everyapi logout` — the credentials file is rewritten / deleted on login flows but settings outlive that.
 //
@@ -29,6 +51,11 @@ type Settings struct {
 
 	// CodexHookTrustBypass controls whether `everyapi use codex` adds --dangerously-bypass-hook-trust. Nil means the user has not chosen yet.
 	CodexHookTrustBypass *bool `json:"codex_hook_trust_bypass,omitempty"`
+
+	// CodexServiceTier is the speed tier every `everyapi use codex` launch starts on: "fast", "ultrafast", or empty for Codex's own default. Read it through ParseCodexServiceTier, since the file may be hand-edited.
+	//
+	// Kept here because Codex cannot remember it under EveryAPI: `/fast` writes to the active profile, and that profile is generated per launch and deleted on exit. Empty stays the default because the faster tiers use more quota.
+	CodexServiceTier string `json:"codex_service_tier,omitempty"`
 
 	// DangerousMode controls the target tool's "skip all confirmations" mode. Nil means the user has not chosen yet.
 	DangerousMode *bool `json:"dangerous_mode,omitempty"`

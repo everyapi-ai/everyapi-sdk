@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -50,7 +51,7 @@ func TestGenerateImagesOmitsUnsetOptionalFields(t *testing.T) {
 	if _, err := New(srv.URL, "k").GenerateImages(context.Background(), ImageGenerationRequest{Model: "m", Prompt: "p"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"n", "size", "quality"} {
+	for _, key := range []string{"n", "size", "quality", "watermark"} {
 		if _, ok := raw[key]; ok {
 			t.Errorf("%s sent although unset: %v", key, raw)
 		}
@@ -106,5 +107,69 @@ func TestGenerateImagesRejectsEmptyData(t *testing.T) {
 	defer srv.Close()
 	if _, err := New(srv.URL, "k").GenerateImages(context.Background(), ImageGenerationRequest{Model: "m", Prompt: "p"}); err == nil {
 		t.Fatal("expected an error for an empty data array")
+	}
+}
+
+func TestEditImagesUploadsReferencesInOrder(t *testing.T) {
+	png, jpeg := []byte("\x89PNG\r\n\x1a\nfirst"), []byte("\xff\xd8\xffsecond")
+	off := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/images/edits" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		if auth := r.Header.Get("Authorization"); auth != "Bearer sk-relay" {
+			t.Errorf("Authorization = %q", auth)
+		}
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Error(err)
+			return
+		}
+		for field, want := range map[string]string{"model": "m", "prompt": "blend", "watermark": "false"} {
+			if got := r.PostForm.Get(field); got != want {
+				t.Errorf("%s = %q, want %q", field, got, want)
+			}
+		}
+		for _, field := range []string{"n", "size", "quality"} {
+			if r.PostForm.Has(field) {
+				t.Errorf("%s sent although unset", field)
+			}
+		}
+		files := r.MultipartForm.File["image[]"]
+		if len(files) != 2 {
+			t.Errorf("got %d references", len(files))
+			return
+		}
+		for i, want := range []struct {
+			data []byte
+			mime string
+		}{{png, "image/png"}, {jpeg, "image/jpeg"}} {
+			file, err := files[i].Open()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			data, _ := io.ReadAll(file)
+			file.Close()
+			if string(data) != string(want.data) || files[i].Header.Get("Content-Type") != want.mime {
+				t.Errorf("reference %d = %q as %s", i, data, files[i].Header.Get("Content-Type"))
+			}
+		}
+		_, _ = w.Write([]byte(`{"data":[{"b64_json":"aGk="}]}`))
+	}))
+	defer srv.Close()
+
+	images, err := New(srv.URL, "sk-relay").EditImages(context.Background(), ImageGenerationRequest{Model: "m", Prompt: "blend", Watermark: &off}, []ImageReference{{Name: "a.png", Data: png}, {Name: "b.jpg", Data: jpeg}})
+	if err != nil || len(images) != 1 {
+		t.Fatalf("images = %+v, err = %v", images, err)
+	}
+}
+
+func TestEditImagesRefusesToRunWithoutAReference(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("a request was sent")
+	}))
+	defer srv.Close()
+	if _, err := New(srv.URL, "k").EditImages(context.Background(), ImageGenerationRequest{Model: "m", Prompt: "p"}, nil); err == nil {
+		t.Fatal("expected an error")
 	}
 }

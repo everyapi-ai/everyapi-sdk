@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -27,6 +30,14 @@ type ImageGenerationRequest struct {
 	N       int    `json:"n,omitempty"`
 	Size    string `json:"size,omitempty"`
 	Quality string `json:"quality,omitempty"`
+	// Watermark is nil to keep the provider's default. Providers that label their output (Seedream) read an explicit false as "do not".
+	Watermark *bool `json:"watermark,omitempty"`
+}
+
+// ImageReference is one input picture of an image edit. Name only labels the uploaded part; the gateway sniffs the type from Data.
+type ImageReference struct {
+	Name string
+	Data []byte
 }
 
 // GeneratedImage is one entry of the response's `data`. Providers answer with either a URL or inline base64; exactly one is normally set.
@@ -42,11 +53,59 @@ func (c *Client) GenerateImages(ctx context.Context, req ImageGenerationRequest)
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/v1/images/generations", bytes.NewReader(buf))
+	return c.postImages(ctx, "/v1/images/generations", "application/json", buf)
+}
+
+// EditImages posts prompt and references to /v1/images/edits as multipart/form-data, the one shape every edit-capable channel accepts. References keep their order, because a provider may treat the first one as the base picture. It fails without a reference: a provider that got none would quietly bill a plain text-to-image result.
+func (c *Client) EditImages(ctx context.Context, req ImageGenerationRequest, references []ImageReference) ([]GeneratedImage, error) {
+	if len(references) == 0 {
+		return nil, fmt.Errorf("an image edit needs at least one reference image")
+	}
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	fields := [][2]string{{"model", req.Model}, {"prompt", req.Prompt}, {"size", req.Size}, {"quality", req.Quality}}
+	if req.N > 0 {
+		fields = append(fields, [2]string{"n", strconv.Itoa(req.N)})
+	}
+	if req.Watermark != nil {
+		fields = append(fields, [2]string{"watermark", strconv.FormatBool(*req.Watermark)})
+	}
+	for _, field := range fields {
+		if field[1] == "" {
+			continue
+		}
+		if err := form.WriteField(field[0], field[1]); err != nil {
+			return nil, fmt.Errorf("build form: %w", err)
+		}
+	}
+	name := "image"
+	if len(references) > 1 {
+		name = "image[]"
+	}
+	for _, reference := range references {
+		header := textproto.MIMEHeader{}
+		header.Set("Content-Disposition", multipart.FileContentDisposition(name, reference.Name))
+		header.Set("Content-Type", http.DetectContentType(reference.Data))
+		part, err := form.CreatePart(header)
+		if err != nil {
+			return nil, fmt.Errorf("build form: %w", err)
+		}
+		if _, err := part.Write(reference.Data); err != nil {
+			return nil, fmt.Errorf("build form: %w", err)
+		}
+	}
+	if err := form.Close(); err != nil {
+		return nil, fmt.Errorf("build form: %w", err)
+	}
+	return c.postImages(ctx, "/v1/images/edits", form.FormDataContentType(), body.Bytes())
+}
+
+func (c *Client) postImages(ctx context.Context, path, contentType string, body []byte) ([]GeneratedImage, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Content-Type", contentType)
 	if c.token != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+c.token)
 	}

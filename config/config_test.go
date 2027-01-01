@@ -180,6 +180,7 @@ func TestSettingsLaunchPreferencesPersist(t *testing.T) {
 		CodexHookTrustBypass: &enabled,
 		DangerousMode:        &disabled,
 		TerminalMode:         "tmux",
+		CodexServiceTier:     CodexServiceTierFast,
 	}
 	if err := SaveSettings(want); err != nil {
 		t.Fatalf("SaveSettings: %v", err)
@@ -196,6 +197,9 @@ func TestSettingsLaunchPreferencesPersist(t *testing.T) {
 	}
 	if got.TerminalMode != "tmux" {
 		t.Fatalf("TerminalMode = %q, want tmux", got.TerminalMode)
+	}
+	if got.CodexServiceTier != CodexServiceTierFast {
+		t.Fatalf("CodexServiceTier = %q, want fast", got.CodexServiceTier)
 	}
 }
 

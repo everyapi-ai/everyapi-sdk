@@ -84,6 +84,9 @@ type RelayModel struct {
 	MaxOutput              int
 	// SupportsThinking reports that the gateway has a verified upstream shape for this model's `reasoning_effort` / `reasoning` request fields. False means unknown, NOT "definitely unsupported" — the gateway's coverage is incremental — so a caller offering a reasoning-level control should show it only where this is true rather than treat the absence as a denial.
 	SupportsThinking bool
+	// SupportedReasoningEfforts lists the `reasoning_effort` values the model documents, and DefaultReasoningEffort the one the upstream applies when a request names none. Both are empty when the gateway does not know them, which includes every gateway older than these fields.
+	SupportedReasoningEfforts []string
+	DefaultReasoningEffort    string
 }
 
 // RelayModelDirectory carries the live relay-key catalogue. PromotionalOnly and RequiredGroup tell presentation clients to stay on the promotional route group; the model list contains smart-everyapi plus concrete promotional-eligible routes.
@@ -98,14 +101,16 @@ type RelayModelDirectory struct {
 func (c *Client) GetRelayModelDirectory(ctx context.Context) (*RelayModelDirectory, error) {
 	var env struct {
 		Data []struct {
-			ID                     string   `json:"id"`
-			OwnedBy                string   `json:"owned_by"`
-			SupportedEndpointTypes []string `json:"supported_endpoint_types"`
-			ChatCompletionsBridge  bool     `json:"chat_completions_bridge"`
-			ClaudeMessagesBridge   bool     `json:"claude_messages_bridge"`
-			ContextWindow          int      `json:"context_window"`
-			MaxOutput              int      `json:"max_output"`
-			SupportsThinking       bool     `json:"supports_thinking"`
+			ID                        string   `json:"id"`
+			OwnedBy                   string   `json:"owned_by"`
+			SupportedEndpointTypes    []string `json:"supported_endpoint_types"`
+			ChatCompletionsBridge     bool     `json:"chat_completions_bridge"`
+			ClaudeMessagesBridge      bool     `json:"claude_messages_bridge"`
+			ContextWindow             int      `json:"context_window"`
+			MaxOutput                 int      `json:"max_output"`
+			SupportsThinking          bool     `json:"supports_thinking"`
+			SupportedReasoningEfforts []string `json:"supported_reasoning_efforts"`
+			DefaultReasoningEffort    string   `json:"default_reasoning_effort"`
 		} `json:"data"`
 		PromotionalOnly bool   `json:"promotional_only"`
 		RequiredGroup   string `json:"required_group"`
@@ -117,14 +122,16 @@ func (c *Client) GetRelayModelDirectory(ctx context.Context) (*RelayModelDirecto
 	for _, m := range env.Data {
 		if m.ID != "" {
 			out = append(out, RelayModel{
-				ID:                     m.ID,
-				OwnedBy:                m.OwnedBy,
-				SupportedEndpointTypes: m.SupportedEndpointTypes,
-				ChatCompletionsBridge:  m.ChatCompletionsBridge,
-				ClaudeMessagesBridge:   m.ClaudeMessagesBridge,
-				ContextWindow:          m.ContextWindow,
-				MaxOutput:              m.MaxOutput,
-				SupportsThinking:       m.SupportsThinking,
+				ID:                        m.ID,
+				OwnedBy:                   m.OwnedBy,
+				SupportedEndpointTypes:    m.SupportedEndpointTypes,
+				ChatCompletionsBridge:     m.ChatCompletionsBridge,
+				ClaudeMessagesBridge:      m.ClaudeMessagesBridge,
+				ContextWindow:             m.ContextWindow,
+				MaxOutput:                 m.MaxOutput,
+				SupportsThinking:          m.SupportsThinking,
+				SupportedReasoningEfforts: m.SupportedReasoningEfforts,
+				DefaultReasoningEffort:    m.DefaultReasoningEffort,
 			})
 		}
 	}

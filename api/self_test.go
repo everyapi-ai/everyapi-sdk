@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 )
 
@@ -146,7 +147,7 @@ func TestRelayModelCatalog(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"success":true,"object":"list","promotional_only":true,"required_group":"auto","data":[` +
-			`{"id":"glm-5.1","owned_by":"zhipu_4v","supported_endpoint_types":["anthropic","openai"],"chat_completions_bridge":true,"context_window":131072,"max_output":16384,"supports_thinking":true},` +
+			`{"id":"glm-5.1","owned_by":"zhipu_4v","supported_endpoint_types":["anthropic","openai"],"chat_completions_bridge":true,"context_window":131072,"max_output":16384,"supports_thinking":true,"supported_reasoning_efforts":["low","high"],"default_reasoning_effort":"high"},` +
 			`{"id":""},` +
 			`{"id":"image-01","owned_by":"minimax","supported_endpoint_types":["image-generation"]}]}`))
 	}))
@@ -187,6 +188,12 @@ func TestRelayModelCatalog(t *testing.T) {
 	}
 	if got[1].SupportsThinking {
 		t.Error("model[1] supports_thinking = true, want false for omitted field")
+	}
+	if !slices.Equal(got[0].SupportedReasoningEfforts, []string{"low", "high"}) || got[0].DefaultReasoningEffort != "high" {
+		t.Errorf("model[0] efforts = %v default %q, want [low high] default high", got[0].SupportedReasoningEfforts, got[0].DefaultReasoningEffort)
+	}
+	if got[1].SupportedReasoningEfforts != nil || got[1].DefaultReasoningEffort != "" {
+		t.Errorf("model[1] efforts = %v default %q, want none for omitted fields", got[1].SupportedReasoningEfforts, got[1].DefaultReasoningEffort)
 	}
 	if compatible, compatErr := client.RelayModelCatalog(context.Background()); compatErr != nil || len(compatible) != 2 {
 		t.Errorf("RelayModelCatalog compatibility wrapper = %+v, %v", compatible, compatErr)
